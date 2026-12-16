@@ -1207,3 +1207,46 @@ h1 span {
 .card-count-options {
   grid-template-columns: repeat(3, 1fr);
 }
+
+
+/* Yonetici oyuncu atma butonu */
+.game-player-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.kick-button {
+  border: 1px solid #fb718566;
+  background: #4c1d2e;
+  color: #fecdd3;
+  border-radius: 7px;
+  padding: 4px 9px;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: 0.15s ease;
+}
+
+.kick-button:hover:not(:disabled) {
+  background: #e11d48;
+  border-color: #fda4af;
+  color: #ffffff;
+}
+
+.kick-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+@media (max-width: 860px) {
+  .game-player-right {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .kick-button {
+    padding: 3px 7px;
+    font-size: 10px;
+  }
+}

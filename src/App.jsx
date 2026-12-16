@@ -39,6 +39,7 @@ function App() {
   const [passLoading, setPassLoading] = useState(false)
   const [bomLoading, setBomLoading] = useState(false)
   const [leaveLoading, setLeaveLoading] = useState(false)
+  const [kickLoadingId, setKickLoadingId] = useState(null)
   const [showLeaveConfirm, setShowLeaveConfirm] = useState(false)
   const [selectedCardId, setSelectedCardId] = useState(null)
   const [passMessage, setPassMessage] = useState('')
@@ -141,6 +142,10 @@ function App() {
       refreshRoom(playerToken).catch((error) => {
         console.error('Oda yenileme hatası:', error)
 
+        if (error.message?.includes('çıkarıldın')) {
+          clearLocalRoom(error.message)
+          return
+        }
         if (error.message?.includes('Oturum')) {
           clearLocalRoom('Oturum sona erdi. Ana ekrana döndün.')
         }
@@ -350,6 +355,26 @@ function App() {
       setErrorMessage(error.message || 'BOM yapılamadı.')
     } finally {
       setBomLoading(false)
+    }
+  }
+
+  const kickPlayer = async (targetPlayerId) => {
+    if (!playerToken || !targetPlayerId || kickLoadingId) return
+
+    setKickLoadingId(targetPlayerId)
+    setErrorMessage('')
+
+    try {
+      await gameRequest({
+        action: 'kick_player',
+        player_token: playerToken,
+        target_player_id: targetPlayerId,
+      })
+      await refreshRoom(playerToken)
+    } catch (error) {
+      setErrorMessage(error.message || 'Oyuncu atılamadı.')
+    } finally {
+      setKickLoadingId(null)
     }
   }
 
@@ -659,6 +684,17 @@ function App() {
                   <div className="player-badges">
                     {player.is_host && <b>👑 Yönetici</b>}
                     {player.id === currentPlayerId && <small>Sen</small>}
+                    {isHost && player.id !== currentPlayerId && (
+                      <button
+                        type="button"
+                        className="kick-button"
+                        onClick={() => kickPlayer(player.id)}
+                        disabled={kickLoadingId === player.id}
+                        title="Oyuncuyu odadan at"
+                      >
+                        {kickLoadingId === player.id ? '...' : 'At'}
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -752,7 +788,20 @@ function App() {
                           </span>
                         </div>
                       </div>
-                      <span className="game-player-score">{player.score || 0} Puan</span>
+                      <div className="game-player-right">
+                        <span className="game-player-score">{player.score || 0} Puan</span>
+                        {isHost && player.id !== currentPlayerId && (
+                          <button
+                            type="button"
+                            className="kick-button"
+                            onClick={() => kickPlayer(player.id)}
+                            disabled={kickLoadingId === player.id}
+                            title="Oyuncuyu odadan at"
+                          >
+                            {kickLoadingId === player.id ? '...' : 'At'}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )
                 })}

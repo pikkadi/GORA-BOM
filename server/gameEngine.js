@@ -144,6 +144,7 @@ const VALID_AVATARS = new Set([
 export function createGameEngine() {
   let sharedRoom = null
   const sessions = new Map() // token -> { playerId, roomId, expiresAt }
+  const kickedTokens = new Set()
 
   function createSharedRoom(hostPlayerId) {
     return {
@@ -167,6 +168,10 @@ export function createGameEngine() {
   function getSession(token) {
     if (typeof token !== 'string' || token.length !== 64) {
       return { error: { status: 401, message: 'Geçersiz oyuncu oturumu.' } }
+    }
+    if (kickedTokens.has(token)) {
+      kickedTokens.delete(token)
+      return { error: { status: 403, message: 'Yönetici tarafından odadan çıkarıldın.' } }
     }
     const session = sessions.get(token)
     if (!session || session.expiresAt < Date.now()) {
@@ -518,6 +523,57 @@ export function createGameEngine() {
           success: true,
           room_closed: false,
           message: 'Odadan ayrıldın.',
+        },
+      }
+    }
+
+    if (action === 'kick_player') {
+      const { session, room, error } = getSession(body?.player_token)
+      if (error) return { status: error.status, data: { error: error.message } }
+
+      if (session.playerId !== room.host_player_id) {
+        return { status: 403, data: { error: 'Oyuncu atma yetkisi yalnızca yöneticide.' } }
+      }
+
+      const targetPlayerId = String(body?.target_player_id ?? '').trim()
+      if (!targetPlayerId || targetPlayerId === session.playerId) {
+        return { status: 400, data: { error: 'Geçersiz oyuncu seçimi.' } }
+      }
+
+      const targetPlayer = room.players.find((p) => p.id === targetPlayerId)
+      if (!targetPlayer) {
+        return { status: 404, data: { error: 'Oyuncu odada bulunamadı.' } }
+      }
+
+      for (const [tok, sess] of sessions.entries()) {
+        if (sess.playerId === targetPlayerId && sess.roomId === room.id) {
+          sessions.delete(tok)
+          kickedTokens.add(tok)
+        }
+      }
+
+      room.hands.delete(targetPlayerId)
+      room.pendingPasses.delete(targetPlayerId)
+      room.players = room.players.filter((p) => p.id !== targetPlayerId)
+
+      if (room.status === 'playing' && room.game_state) {
+        if (room.players.length < 2) {
+          room.status = 'waiting'
+          room.current_round = 1
+          room.game_state = null
+          room.hands.clear()
+        } else {
+          syncTurnOrder(room)
+          room.game_state.turn_deadline = Date.now() + room.turn_duration * 1000
+        }
+      }
+
+      return {
+        status: 200,
+        data: {
+          success: true,
+          kicked_player_name: targetPlayer.player_name,
+          message: `${targetPlayer.player_name} odadan çıkarıldı.`,
         },
       }
     }
