@@ -66,3 +66,15 @@ export function playBomSound() {
     // Ses calinamadiysa sessizce devam et
   }
 }
+
+export function playTurnAlertSound() {
+  try {
+    const ctx = getAudioContext()
+    if (!ctx) return
+    playTone(ctx, 783.99, 0.0, 0.14, 'sine', 0.2) // G5
+    playTone(ctx, 987.77, 0.12, 0.16, 'sine', 0.22) // B5
+    playTone(ctx, 1174.66, 0.24, 0.28, 'triangle', 0.22) // D6
+  } catch {
+    // Ses calinamadiysa sessizce devam et
+  }
+}

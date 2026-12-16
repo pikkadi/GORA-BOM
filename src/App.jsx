@@ -2,7 +2,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import './App.css'
 import { AVATARS, Avatar } from './avatars.jsx'
-import { playRoundStartSound, playTickSound, playBomSound } from './sounds.js'
+import { playRoundStartSound, playTickSound, playBomSound, playTurnAlertSound } from './sounds.js'
 
 const SESSION_KEY = 'gora_bom_player_token'
 
@@ -57,11 +57,15 @@ function App() {
   const [hand, setHand] = useState([])
   const [serverOffsetMs, setServerOffsetMs] = useState(0)
   const [nowMs, setNowMs] = useState(() => Date.now())
+  const [isTabInactive, setIsTabInactive] = useState(() =>
+    typeof document !== 'undefined' ? document.hidden || !document.hasFocus() : false
+  )
 
   const handSignatureRef = useRef(null)
   const leavingRef = useRef(false)
   const announcedRoundRef = useRef(null)
   const lastCountdownSecRef = useRef(null)
+  const wasTurnActiveRef = useRef(false)
 
   const discordLink = 'https://discord.gg/gora'
 
@@ -453,6 +457,67 @@ function App() {
   const currentTurnPlayerId = activeRoom?.game_state?.current_turn_player_id || null
   const isMyTurn = Boolean(currentTurnPlayerId && currentPlayerId === currentTurnPlayerId)
   const currentTurnPlayer = players.find((p) => p.id === currentTurnPlayerId) || null
+  const isTurnActiveNow = Boolean(
+    activeRoom?.status === 'playing' &&
+      isMyTurn &&
+      nowMs + serverOffsetMs >= (activeRoom.game_state?.countdown_until || 0)
+  )
+
+  useEffect(() => {
+    const updateTabState = () => {
+      setIsTabInactive(document.hidden || !document.hasFocus())
+    }
+    document.addEventListener('visibilitychange', updateTabState)
+    window.addEventListener('blur', updateTabState)
+    window.addEventListener('focus', updateTabState)
+    return () => {
+      document.removeEventListener('visibilitychange', updateTabState)
+      window.removeEventListener('blur', updateTabState)
+      window.removeEventListener('focus', updateTabState)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (isTurnActiveNow && !wasTurnActiveRef.current && isTabInactive) {
+      playTurnAlertSound()
+    }
+    wasTurnActiveRef.current = isTurnActiveNow
+  }, [isTurnActiveNow, isTabInactive])
+
+  useEffect(() => {
+    const iconLink = document.querySelector("link[rel~='icon']")
+    const defaultTitle = 'gora-bom'
+    const defaultIcon = '/favicon.svg'
+
+    if (!isTurnActiveNow || !isTabInactive) {
+      document.title = defaultTitle
+      if (iconLink) iconLink.href = defaultIcon
+      return
+    }
+
+    const makeYellowFavicon = (bright) => {
+      const fill = bright ? '%23facc15' : '%23f59e0b'
+      const glow = bright ? '%23fef08a' : '%23fbbf24'
+      return `data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><circle cx='32' cy='32' r='28' fill='${glow}' opacity='0.45'/><circle cx='32' cy='32' r='20' fill='${fill}' stroke='%23ffffff' stroke-width='4'/></svg>`
+    }
+
+    let step = 0
+    const applyFlash = () => {
+      const bright = step % 2 === 0
+      document.title = bright ? '🟡 SIRA SENDE! — GORA BOM' : '⚠️ KARTINI AT! — GORA BOM'
+      if (iconLink) iconLink.href = makeYellowFavicon(bright)
+      step += 1
+    }
+
+    applyFlash()
+    const timer = setInterval(applyFlash, 650)
+
+    return () => {
+      clearInterval(timer)
+      document.title = defaultTitle
+      if (iconLink) iconLink.href = defaultIcon
+    }
+  }, [isTurnActiveNow, isTabInactive])
 
   const validHand = hand.filter((card) => card && card.id)
   const requiredBomCount = activeRoom?.game_state?.cards_per_player || players.length
