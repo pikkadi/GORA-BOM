@@ -32,6 +32,11 @@ async function gameRequest(data) {
 
 function App() {
   const [playerName, setPlayerName] = useState('')
+  const [roomCode, setRoomCode] = useState(() => {
+    if (typeof window === 'undefined') return ''
+    return new URLSearchParams(window.location.search).get('oda') || ''
+  })
+  const [availableRooms, setAvailableRooms] = useState([])
   const [gender, setGender] = useState('kiz')
   const [selectedAvatar, setSelectedAvatar] = useState('kiz-1')
   const [loading, setLoading] = useState(false)
@@ -156,6 +161,28 @@ function App() {
   }, [activeRoom?.id, activeRoom?.status, playerToken, refreshRoom, clearLocalRoom])
 
   useEffect(() => {
+    if (activeRoom) return
+
+    let cancelled = false
+    const loadRooms = () => {
+      gameRequest({ action: 'list_rooms' })
+        .then((res) => {
+          if (!cancelled && Array.isArray(res.rooms)) {
+            setAvailableRooms(res.rooms)
+          }
+        })
+        .catch(() => {})
+    }
+
+    loadRooms()
+    const interval = setInterval(loadRooms, 3000)
+    return () => {
+      cancelled = true
+      clearInterval(interval)
+    }
+  }, [activeRoom])
+
+  useEffect(() => {
     if (activeRoom?.status !== 'playing') return
 
     setNowMs(Date.now())
@@ -209,9 +236,7 @@ function App() {
     serverOffsetMs,
   ])
 
-  const handleJoinGame = async (e) => {
-    if (e) e.preventDefault()
-
+  const enterRoom = async (mode, targetCode = '') => {
     if (!playerName.trim()) {
       setErrorMessage('Lütfen oyuncu adını yaz!')
       return
@@ -222,15 +247,29 @@ function App() {
       return
     }
 
+    if (mode === 'join' && !/^\d{6}$/.test(targetCode.trim())) {
+      setErrorMessage('Lütfen 6 haneli oda kodunu yaz!')
+      return
+    }
+
     setLoading(true)
     setErrorMessage('')
 
     try {
-      const result = await gameRequest({
-        action: 'join_game',
-        name: playerName.trim(),
-        avatar: selectedAvatar,
-      })
+      const result = await gameRequest(
+        mode === 'create'
+          ? {
+              action: 'create_room',
+              name: playerName.trim(),
+              avatar: selectedAvatar,
+            }
+          : {
+              action: 'join_room',
+              name: playerName.trim(),
+              avatar: selectedAvatar,
+              room_code: targetCode.trim(),
+            }
+      )
 
       leavingRef.current = false
       handSignatureRef.current = null
@@ -243,7 +282,7 @@ function App() {
       await refreshRoom(result.player_token)
       setNoticeMessage('')
     } catch (error) {
-      console.error('Oyuna katılma hatası:', error)
+      console.error('Oda işlemi hatası:', error)
       setErrorMessage(error.message || 'Bir hata oluştu. Tekrar dene.')
     } finally {
       setLoading(false)
@@ -465,7 +504,17 @@ function App() {
               ve aynı kartları tamamlayarak kazan!
             </p>
 
-            <form className="join-box" onSubmit={handleJoinGame}>
+            <form
+              className="join-box"
+              onSubmit={(e) => {
+                e.preventDefault()
+                if (/^\d{6}$/.test(roomCode.trim())) {
+                  enterRoom('join', roomCode.trim())
+                } else {
+                  enterRoom('create')
+                }
+              }}
+            >
               <input
                 className="join-input"
                 placeholder="Oyuncu adını yaz (2-20 karakter)..."
@@ -473,10 +522,65 @@ function App() {
                 onChange={(e) => setPlayerName(e.target.value)}
                 maxLength={20}
               />
-              <button className="primary" type="submit" disabled={loading}>
-                {loading ? 'KATILINIYOR...' : '✦ OYUNA KATIL'}
+              <button
+                className="primary"
+                type="button"
+                disabled={loading}
+                onClick={() => enterRoom('create')}
+              >
+                {loading ? 'BEKLE...' : '✦ YENİ ODA OLUŞTUR'}
               </button>
             </form>
+
+            <div className="rooms-browser">
+              <div className="room-code-join">
+                <input
+                  className="join-input code-input"
+                  placeholder="6 haneli oda kodu"
+                  value={roomCode}
+                  maxLength={6}
+                  onChange={(e) => setRoomCode(e.target.value.replace(/\D/g, ''))}
+                />
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={loading}
+                  onClick={() => enterRoom('join', roomCode)}
+                >
+                  KODLA KATIL →
+                </button>
+              </div>
+
+              {availableRooms.length > 0 && (
+                <div className="open-rooms-list">
+                  <div className="open-rooms-title">
+                    🎮 Açık Odalar ({availableRooms.length})
+                  </div>
+                  {availableRooms.map((room) => (
+                    <div className="open-room-row" key={room.id}>
+                      <div className="open-room-info">
+                        <b>👑 {room.host_name}</b>
+                        <span>
+                          Oda #{room.room_code} • {room.player_count} Oyuncu • {room.category}
+                        </span>
+                      </div>
+                      {room.status === 'waiting' ? (
+                        <button
+                          type="button"
+                          className="primary open-room-join-btn"
+                          disabled={loading}
+                          onClick={() => enterRoom('join', room.room_code)}
+                        >
+                          KATIL
+                        </button>
+                      ) : (
+                        <span className="open-room-playing">Oyunda</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
 
             <div className="avatar-picker">
               <div className="gender-tabs">
@@ -549,15 +653,17 @@ function App() {
           <div className="modal lobby-modal">
             <div className="modal-fruit">🎮</div>
             <h2>Oyun lobisi</h2>
-            <p>Linke tıklayan herkes doğrudan bu odaya katılır!</p>
+            <p>Arkadaşlarını oda koduyla veya davet linkiyle çağır!</p>
 
             <div className="room-code-display">
-              <span>DAVET LİNKİ</span>
+              <span>ODA KODU</span>
+              <strong>{activeRoom.room_code}</strong>
               <button
                 type="button"
                 onClick={() => {
-                  navigator.clipboard.writeText(window.location.href)
-                  alert('Davet linki kopyalandı! Arkadaşlarına gönderebilirsin.')
+                  const inviteUrl = `${window.location.origin}/?oda=${activeRoom.room_code}`
+                  navigator.clipboard.writeText(inviteUrl)
+                  alert('Oda davet linki kopyalandı!')
                 }}
               >
                 🔗 DAVET LİNKİNİ KOPYALA
@@ -743,6 +849,7 @@ function App() {
         <section className="game-screen">
           <div className="game-topbar">
             <div className="game-topbar-info">
+              <div className="game-pill">Oda: <b>#{activeRoom.room_code}</b></div>
               <div className="game-pill">Kategori: <b>{activeRoom.category}</b></div>
               <div className="game-pill">Tur: <b>{activeRoom.current_round || 1} / {activeRoom.total_rounds}</b></div>
             </div>

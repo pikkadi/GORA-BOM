@@ -141,15 +141,88 @@ const VALID_AVATARS = new Set([
   'erkek-1', 'erkek-2', 'erkek-3', 'erkek-4', 'erkek-5',
 ])
 
-export function createGameEngine() {
-  let sharedRoom = null
+const INACTIVE_TIMEOUT_MS = 15000
+
+export function createGameEngine(options = {}) {
+  const getNow = options.now || (() => Date.now())
+  const roomsById = new Map()
+  const roomsByCode = new Map()
   const sessions = new Map() // token -> { playerId, roomId, expiresAt }
   const kickedTokens = new Set()
 
-  function createSharedRoom(hostPlayerId) {
-    return {
+  function makeRoomCode() {
+    for (let i = 0; i < 30; i++) {
+      const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0')
+      if (!roomsByCode.has(code)) return code
+    }
+    return String(crypto.randomInt(100000, 999999))
+  }
+
+  function deleteRoom(room) {
+    roomsById.delete(room.id)
+    roomsByCode.delete(room.room_code)
+  }
+
+  function removePlayerFromRoom(room, playerId) {
+    for (const [tok, sess] of sessions.entries()) {
+      if (sess.playerId === playerId && sess.roomId === room.id) {
+        sessions.delete(tok)
+      }
+    }
+    room.hands.delete(playerId)
+    room.pendingPasses.delete(playerId)
+    room.players = room.players.filter((p) => p.id !== playerId)
+
+    if (room.players.length === 0) {
+      deleteRoom(room)
+      return
+    }
+
+    if (room.host_player_id === playerId) {
+      room.players[0].is_host = true
+      room.host_player_id = room.players[0].id
+    }
+
+    if (room.status === 'playing' && room.game_state) {
+      if (room.players.length < 2) {
+        room.status = 'waiting'
+        room.current_round = 1
+        room.game_state = null
+        room.hands.clear()
+      } else {
+        const prevTurnId = room.game_state.current_turn_player_id
+        syncTurnOrder(room)
+        if (prevTurnId === playerId) {
+          room.game_state.turn_deadline = getNow() + room.turn_duration * 1000
+        }
+      }
+    }
+  }
+
+  function pruneInactivePlayers(room, skipPlayerId = null) {
+    if (!room) return
+    const now = getNow()
+    const expired = room.players.filter(
+      (p) => p.id !== skipPlayerId && now - (p.last_seen_at || now) > INACTIVE_TIMEOUT_MS
+    )
+    for (const p of expired) {
+      if (roomsById.has(room.id)) {
+        removePlayerFromRoom(room, p.id)
+      }
+    }
+  }
+
+  function pruneAllRooms() {
+    for (const room of [...roomsById.values()]) {
+      pruneInactivePlayers(room)
+    }
+  }
+
+  function createRoomRecord(hostPlayerId) {
+    const code = makeRoomCode()
+    const room = {
       id: crypto.randomUUID(),
-      room_code: 'GORA',
+      room_code: code,
       host_player_id: hostPlayerId,
       category: 'Karışık',
       total_rounds: 5,
@@ -163,6 +236,9 @@ export function createGameEngine() {
       hands: new Map(),
       pendingPasses: new Map(),
     }
+    roomsById.set(room.id, room)
+    roomsByCode.set(code, room)
+    return room
   }
 
   function getSession(token) {
@@ -174,15 +250,24 @@ export function createGameEngine() {
       return { error: { status: 403, message: 'Yönetici tarafından odadan çıkarıldın.' } }
     }
     const session = sessions.get(token)
-    if (!session || session.expiresAt < Date.now()) {
+    const now = getNow()
+    if (!session || session.expiresAt < now) {
       sessions.delete(token)
       return { error: { status: 401, message: 'Oturum bulunamadı veya süresi dolmuş.' } }
     }
-    if (!sharedRoom || sharedRoom.id !== session.roomId) {
+    const room = roomsById.get(session.roomId)
+    if (!room) {
       sessions.delete(token)
       return { error: { status: 401, message: 'Oyun oturumu sona erdi.' } }
     }
-    return { session, room: sharedRoom }
+    pruneInactivePlayers(room, session.playerId)
+    const player = room.players.find((p) => p.id === session.playerId)
+    if (!player) {
+      sessions.delete(token)
+      return { error: { status: 401, message: 'Bağlantı zaman aşımı nedeniyle odadan çıkarıldın.' } }
+    }
+    player.last_seen_at = now
+    return { session, room }
   }
 
   function syncTurnOrder(room) {
@@ -241,7 +326,25 @@ export function createGameEngine() {
   function handleAction(body) {
     const action = body?.action
 
-    if (action === 'join_game') {
+    if (action === 'list_rooms') {
+      pruneAllRooms()
+      const rooms = [...roomsById.values()].map((room) => {
+        const host = room.players.find((p) => p.id === room.host_player_id)
+        return {
+          id: room.id,
+          room_code: room.room_code,
+          host_name: host?.player_name || 'Yönetici',
+          player_count: room.players.length,
+          category: room.category,
+          total_rounds: room.total_rounds,
+          status: room.status,
+        }
+      })
+      return { status: 200, data: { success: true, rooms } }
+    }
+
+    if (action === 'create_room') {
+      pruneAllRooms()
       const name = String(body.name ?? '').trim()
       const rawAvatar = String(body.avatar ?? 'kiz-1').trim()
       const avatar = VALID_AVATARS.has(rawAvatar) ? rawAvatar : 'kiz-1'
@@ -250,50 +353,101 @@ export function createGameEngine() {
         return { status: 400, data: { error: 'İsim 2-20 karakter olmalı.' } }
       }
 
-      if (sharedRoom && sharedRoom.status !== 'waiting') {
-        return {
-          status: 400,
-          data: { error: 'Oyun şu anda devam ediyor. Mevcut oyun bitince katılabilirsin.' },
-        }
-      }
-
       const playerId = crypto.randomUUID()
       const token = makeToken()
+      const now = getNow()
+      const room = createRoomRecord(playerId)
 
-      if (!sharedRoom) {
-        sharedRoom = createSharedRoom(playerId)
-      }
-
-      const isHost = sharedRoom.players.length === 0
-      if (isHost) {
-        sharedRoom.host_player_id = playerId
-      }
-
-      sharedRoom.players.push({
+      room.players.push({
         id: playerId,
         player_name: name,
         avatar,
-        is_host: isHost,
+        is_host: true,
         score: 0,
-        joined_at: new Date().toISOString(),
+        joined_at: new Date(now).toISOString(),
+        last_seen_at: now,
       })
 
       sessions.set(token, {
         playerId,
-        roomId: sharedRoom.id,
-        expiresAt: Date.now() + 24 * 60 * 60 * 1000,
+        roomId: room.id,
+        expiresAt: now + 24 * 60 * 60 * 1000,
       })
 
       return {
         status: 200,
         data: {
           success: true,
-          room_id: sharedRoom.id,
+          room_id: room.id,
+          room_code: room.room_code,
           player_id: playerId,
           player_token: token,
           player_name: name,
-          category: sharedRoom.category,
-          total_rounds: sharedRoom.total_rounds,
+          category: room.category,
+          total_rounds: room.total_rounds,
+        },
+      }
+    }
+
+    if (action === 'join_room' || action === 'join_game') {
+      pruneAllRooms()
+      const name = String(body.name ?? '').trim()
+      const rawAvatar = String(body.avatar ?? 'kiz-1').trim()
+      const avatar = VALID_AVATARS.has(rawAvatar) ? rawAvatar : 'kiz-1'
+      const roomCode = String(body.room_code ?? '').trim()
+
+      if (name.length < 2 || name.length > 20) {
+        return { status: 400, data: { error: 'İsim 2-20 karakter olmalı.' } }
+      }
+
+      let room = null
+      if (roomCode) {
+        room = roomsByCode.get(roomCode)
+      } else {
+        room = [...roomsById.values()].find((r) => r.status === 'waiting') || null
+      }
+
+      if (!room) {
+        return { status: 404, data: { error: 'Oda bulunamadı. Yeni oda oluşturabilirsin.' } }
+      }
+      if (room.status !== 'waiting') {
+        return {
+          status: 400,
+          data: { error: 'Bu odada oyun şu anda devam ediyor. Başka bir odaya katıl veya yeni oda kur.' },
+        }
+      }
+
+      const playerId = crypto.randomUUID()
+      const token = makeToken()
+      const now = getNow()
+
+      room.players.push({
+        id: playerId,
+        player_name: name,
+        avatar,
+        is_host: false,
+        score: 0,
+        joined_at: new Date(now).toISOString(),
+        last_seen_at: now,
+      })
+
+      sessions.set(token, {
+        playerId,
+        roomId: room.id,
+        expiresAt: now + 24 * 60 * 60 * 1000,
+      })
+
+      return {
+        status: 200,
+        data: {
+          success: true,
+          room_id: room.id,
+          room_code: room.room_code,
+          player_id: playerId,
+          player_token: token,
+          player_name: name,
+          category: room.category,
+          total_rounds: room.total_rounds,
         },
       }
     }
@@ -490,32 +644,7 @@ export function createGameEngine() {
       const { session, room, error } = getSession(token)
       if (error) return { status: error.status, data: { error: error.message } }
 
-      sessions.delete(token)
-      room.hands.delete(session.playerId)
-      room.pendingPasses.delete(session.playerId)
-      room.players = room.players.filter((p) => p.id !== session.playerId)
-
-      if (room.players.length === 0) {
-        sharedRoom = null
-        return {
-          status: 200,
-          data: {
-            success: true,
-            room_closed: false,
-            message: 'Odadan ayrıldın.',
-          },
-        }
-      }
-
-      if (room.host_player_id === session.playerId) {
-        room.players[0].is_host = true
-        room.host_player_id = room.players[0].id
-      }
-
-      if (room.status === 'playing' && room.game_state) {
-        syncTurnOrder(room)
-        room.game_state.turn_deadline = Date.now() + room.turn_duration * 1000
-      }
+      removePlayerFromRoom(room, session.playerId)
 
       return {
         status: 200,
