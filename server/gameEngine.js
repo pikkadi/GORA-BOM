@@ -482,8 +482,8 @@ export function createGameEngine(options = {}) {
         }
       }
       if (body.cards_per_player !== undefined) {
-        if (body.cards_per_player === 'auto') {
-          room.cards_per_player = 'auto'
+        if (body.cards_per_player === 'auto' || body.cards_per_player === 'minus_one') {
+          room.cards_per_player = body.cards_per_player
         } else {
           const cardsPerPlayer = Number(body.cards_per_player)
           if ([3, 5, 7, 10].includes(cardsPerPlayer)) {
@@ -548,7 +548,9 @@ export function createGameEngine(options = {}) {
       const cardsPerPlayer =
         room.cards_per_player === 'auto'
           ? room.players.length
-          : Number(room.cards_per_player) || room.players.length
+          : room.cards_per_player === 'minus_one'
+            ? Math.max(2, room.players.length - 1)
+            : Number(room.cards_per_player) || room.players.length
 
       const selectedCards = shuffle(availableCards).slice(0, room.players.length)
       const deck = []

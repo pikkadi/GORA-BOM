@@ -806,6 +806,7 @@ function App() {
                 <div className="round-options card-count-options">
                   {[
                     { value: 'auto', label: `Kişi Sayısı (${players.length})` },
+                    { value: 'minus_one', label: `Oyuncu - 1 (${Math.max(2, players.length - 1)})` },
                     { value: 3, label: '3 Kart' },
                     { value: 5, label: '5 Kart' },
                     { value: 7, label: '7 Kart' },
@@ -838,7 +839,9 @@ function App() {
                   <b>Kart sayısı:</b>{' '}
                   {(activeRoom.cards_per_player ?? 'auto') === 'auto'
                     ? `Kişi sayısına göre (${players.length})`
-                    : `${activeRoom.cards_per_player} Kart`}
+                    : activeRoom.cards_per_player === 'minus_one'
+                      ? `Oyuncu - 1 (${Math.max(2, players.length - 1)} Kart)`
+                      : `${activeRoom.cards_per_player} Kart`}
                 </p>
               </>
             )}
