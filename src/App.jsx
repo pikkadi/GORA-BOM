@@ -55,7 +55,6 @@ function App() {
   const [playerToken, setPlayerToken] = useState(null)
   const [players, setPlayers] = useState([])
   const [hand, setHand] = useState([])
-  const [lockedCardId, setLockedCardId] = useState(null)
   const [serverOffsetMs, setServerOffsetMs] = useState(0)
   const [nowMs, setNowMs] = useState(() => Date.now())
   const [isTabInactive, setIsTabInactive] = useState(() =>
@@ -78,7 +77,6 @@ function App() {
     setCurrentPlayerId(null)
     setPlayers([])
     setHand([])
-    setLockedCardId(null)
     setSelectedCardId(null)
     setPassMessage('')
     setErrorMessage('')
@@ -129,7 +127,6 @@ function App() {
     setPlayers(result.players || [])
     setCurrentPlayerId(result.current_player_id)
     setHand(newHand)
-    setLockedCardId(result.locked_card_id ?? null)
   }, [clearLocalRoom])
 
   useEffect(() => {
@@ -154,7 +151,7 @@ function App() {
       refreshRoom(playerToken).catch((error) => {
         console.error('Oda yenileme hatası:', error)
 
-        if (error.message?.includes('çıkarıldın')) {
+        if (error.message?.includes('çıkarıldın') || error.message?.includes('bot atandı')) {
           clearLocalRoom(error.message)
           return
         }
@@ -946,29 +943,33 @@ function App() {
                   const isTurn = player.id === currentTurnPlayerId
                   return (
                     <div
-                      className={`game-player-card${player.id === currentPlayerId ? ' is-self' : ''}${isTurn ? ' is-turn' : ''}`}
+                      className={`game-player-card${player.id === currentPlayerId ? ' is-self' : ''}${isTurn ? ' is-turn' : ''}${player.is_bot ? ' is-bot' : ''}`}
                       key={player.id}
                     >
                       <div className="player-identity">
                         <Avatar avatarId={player.avatar} size={38} />
                         <div className="game-player-meta">
                           <span className="game-player-name">
-                            {player.is_host ? '👑 ' : ''}
+                            {player.is_bot ? '🤖 ' : player.is_host ? '👑 ' : ''}
                             {player.player_name}
-                            {player.id === currentPlayerId ? ' (Sen)' : ''}
+                            {player.is_bot ? ' (Bot)' : player.id === currentPlayerId ? ' (Sen)' : ''}
                           </span>
                           <span className={`game-player-sub${isTurn ? ' turn-active-text' : ''}`}>
-                            {isTurn
-                              ? player.id === currentPlayerId
-                                ? '🎯 Sıra sende!'
-                                : '🎯 Sıra bunda'
-                              : '⏳ Sıra bekliyor'}
+                            {player.is_bot
+                              ? isTurn
+                                ? '🤖 Bot kart atıyor...'
+                                : '🤖 Bot (Otomatik)'
+                              : isTurn
+                                ? player.id === currentPlayerId
+                                  ? '🎯 Sıra sende!'
+                                  : '🎯 Sıra bunda'
+                                : '⏳ Sıra bekliyor'}
                           </span>
                         </div>
                       </div>
                       <div className="game-player-right">
                         <span className="game-player-score">{player.score || 0} Puan</span>
-                        {isHost && player.id !== currentPlayerId && (
+                        {isHost && !player.is_bot && player.id !== currentPlayerId && (
                           <button
                             type="button"
                             className="kick-button"
@@ -1080,23 +1081,18 @@ function App() {
                       <div className="cards-grid">
                         {validHand.map((card) => {
                           const isSelected = selectedCardId === card.id
-                          const isLocked = Boolean(
-                            lockedCardId && card.id === lockedCardId && validHand.length > 1
-                          )
 
                           return (
                             <button
                               type="button"
                               key={card.id}
-                              className={`card-tile${isSelected ? ' selected' : ''}${isLocked ? ' locked' : ''}`}
-                              disabled={!isMyTurn || isLocked || passLoading || bomLoading}
+                              className={`card-tile${isSelected ? ' selected' : ''}`}
+                              disabled={!isMyTurn || passLoading || bomLoading}
                               onClick={() => setSelectedCardId(card.id)}
-                              title={isLocked ? 'Az önce gelen kart bu tur atılamaz' : undefined}
                             >
                               <div className="card-tile-visual">{card.visual}</div>
                               <span className="card-tile-name">{card.name}</span>
                               {isSelected && <div className="card-tile-tag">✓ SEÇİLDİ</div>}
-                              {isLocked && <div className="card-tile-locked">🔒 Yeni geldi</div>}
                             </button>
                           )
                         })}

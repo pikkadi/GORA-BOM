@@ -1349,3 +1349,14 @@ h1 span {
   font-weight: 800;
   font-size: 11px;
 }
+
+
+/* Düşen/AFK oyuncunun bota donusumu */
+.game-player-card.is-bot {
+  border-color: #38bdf866;
+  background: #132238;
+}
+
+.game-player-card.is-bot .game-player-name {
+  color: #bae6fd;
+}
