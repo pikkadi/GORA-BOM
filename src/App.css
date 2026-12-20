@@ -1335,3 +1335,17 @@ h1 span {
   background: #371f52;
   border-radius: 8px;
 }
+
+
+/* Yeni gelen kilitli kart etiketi */
+.card-tile.locked {
+  opacity: 0.72;
+  border-color: #f59e0b88;
+}
+
+.card-tile-locked {
+  margin-top: 6px;
+  color: #b45309;
+  font-weight: 800;
+  font-size: 11px;
+}

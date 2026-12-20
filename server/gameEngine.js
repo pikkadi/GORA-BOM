@@ -150,6 +150,8 @@ export function createGameEngine(options = {}) {
   const sessions = new Map() // token -> { playerId, roomId, expiresAt }
   const kickedTokens = new Set()
 
+  const kickedMessages = new Map() // token -> reason
+
   function makeRoomCode() {
     for (let i = 0; i < 30; i++) {
       const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0')
@@ -163,14 +165,95 @@ export function createGameEngine(options = {}) {
     roomsByCode.delete(room.room_code)
   }
 
-  function removePlayerFromRoom(room, playerId) {
+  function dealRound(room, roundNumber, bomRevealDelayMs = 0, roundNotice = null) {
+    const availableCards = getCardsForCategory(room.category)
+    if (availableCards.length < room.players.length) {
+      return false
+    }
+
+    const cardsPerPlayer =
+      room.cards_per_player === 'auto'
+        ? room.players.length
+        : room.cards_per_player === 'minus_one'
+          ? Math.max(2, room.players.length - 1)
+          : Number(room.cards_per_player) || room.players.length
+
+    const selectedCards = shuffle(availableCards).slice(0, room.players.length)
+    const deck = []
+    for (const card of selectedCards) {
+      for (let i = 0; i < cardsPerPlayer; i++) {
+        deck.push({
+          id: crypto.randomUUID(),
+          name: card.name,
+          visual: card.visual,
+        })
+      }
+    }
+
+    let shuffledDeck = shuffle(deck)
+    for (let attempt = 0; attempt < 25; attempt++) {
+      shuffledDeck = shuffle(deck)
+      let hasInstantBom = false
+      for (let i = 0; i < room.players.length; i++) {
+        const slice = shuffledDeck.slice(i * cardsPerPlayer, (i + 1) * cardsPerPlayer)
+        if (slice.length > 0 && slice.every((c) => c.name === slice[0].name)) {
+          hasInstantBom = true
+          break
+        }
+      }
+      if (!hasInstantBom) break
+    }
+
+    const shuffledPlayers = shuffle(room.players)
+
+    room.hands.clear()
+    room.pendingPasses.clear()
+    room.lastReceivedCard.clear()
+    for (const p of room.players) {
+      p.afk_strikes = 0
+    }
+    shuffledPlayers.forEach((player, index) => {
+      room.hands.set(
+        player.id,
+        shuffledDeck.slice(index * cardsPerPlayer, (index + 1) * cardsPerPlayer)
+      )
+    })
+
+    const now = getNow()
+    const bomRevealUntil = bomRevealDelayMs > 0 ? now + bomRevealDelayMs : 0
+    const countdownUntil = (bomRevealUntil || now) + 3000
+
+    room.status = 'playing'
+    room.current_round = roundNumber
+    room.game_state = {
+      phase: 'round_start',
+      current_round: roundNumber,
+      cards_per_player: cardsPerPlayer,
+      player_order: shuffledPlayers.map((p) => p.id),
+      active_turn_index: 0,
+      current_turn_player_id: shuffledPlayers[0]?.id ?? null,
+      current_turn: 0,
+      category: room.category,
+      bom_reveal_until: bomRevealUntil,
+      countdown_until: countdownUntil,
+      turn_deadline: countdownUntil + room.turn_duration * 1000,
+      round_notice: roundNotice,
+    }
+    return true
+  }
+
+  function removePlayerFromRoom(room, playerId, kickReason = null) {
     for (const [tok, sess] of sessions.entries()) {
       if (sess.playerId === playerId && sess.roomId === room.id) {
         sessions.delete(tok)
+        if (kickReason) {
+          kickedMessages.set(tok, kickReason)
+        }
       }
     }
     room.hands.delete(playerId)
     room.pendingPasses.delete(playerId)
+    room.lastReceivedCard.delete(playerId)
     room.players = room.players.filter((p) => p.id !== playerId)
 
     if (room.players.length === 0) {
@@ -189,12 +272,14 @@ export function createGameEngine(options = {}) {
         room.current_round = 1
         room.game_state = null
         room.hands.clear()
+        room.lastReceivedCard.clear()
       } else {
-        const prevTurnId = room.game_state.current_turn_player_id
-        syncTurnOrder(room)
-        if (prevTurnId === playerId) {
-          room.game_state.turn_deadline = getNow() + room.turn_duration * 1000
-        }
+        dealRound(
+          room,
+          room.current_round,
+          0,
+          'Bir oyuncu ayrıldığı için kartlar yeniden dağıtıldı!'
+        )
       }
     }
   }
@@ -235,6 +320,7 @@ export function createGameEngine(options = {}) {
       players: [],
       hands: new Map(),
       pendingPasses: new Map(),
+      lastReceivedCard: new Map(),
     }
     roomsById.set(room.id, room)
     roomsByCode.set(code, room)
@@ -244,6 +330,11 @@ export function createGameEngine(options = {}) {
   function getSession(token) {
     if (typeof token !== 'string' || token.length !== 64) {
       return { error: { status: 401, message: 'Geçersiz oyuncu oturumu.' } }
+    }
+    if (kickedMessages.has(token)) {
+      const reason = kickedMessages.get(token)
+      kickedMessages.delete(token)
+      return { error: { status: 403, message: reason } }
     }
     if (kickedTokens.has(token)) {
       kickedTokens.delete(token)
@@ -293,32 +384,51 @@ export function createGameEngine(options = {}) {
     const idx = room.game_state.active_turn_index
     const hand = room.hands.get(senderId) || []
     const cardIdx = hand.findIndex((c) => c.id === cardId)
+    room.lastReceivedCard.delete(senderId)
+
     if (cardIdx !== -1) {
       const [card] = hand.splice(cardIdx, 1)
       const receiverId = order[(idx + 1) % order.length]
       const receiverHand = room.hands.get(receiverId) || []
       receiverHand.push(card)
       room.hands.set(receiverId, receiverHand)
+      room.lastReceivedCard.set(receiverId, card.id)
     }
 
     const nextIdx = (idx + 1) % order.length
     room.game_state.active_turn_index = nextIdx
     room.game_state.current_turn_player_id = order[nextIdx]
     room.game_state.current_turn += 1
-    room.game_state.turn_deadline = Date.now() + room.turn_duration * 1000
+    room.game_state.turn_deadline = getNow() + room.turn_duration * 1000
   }
 
   function resolveTurnIfExpired(room) {
     if (room.status !== 'playing' || !room.game_state) return
-    if (Date.now() < room.game_state.turn_deadline) return
+    if (getNow() < room.game_state.turn_deadline) return
 
     const order = syncTurnOrder(room)
     if (order.length === 0) return
 
     const currentPlayerId = room.game_state.current_turn_player_id
+    const currentPlayer = room.players.find((p) => p.id === currentPlayerId)
+    if (currentPlayer) {
+      currentPlayer.afk_strikes = (currentPlayer.afk_strikes || 0) + 1
+      if (currentPlayer.afk_strikes >= 2) {
+        removePlayerFromRoom(
+          room,
+          currentPlayerId,
+          '2 tur üst üste kart atmadığın için odadan çıkarıldın.'
+        )
+        return
+      }
+    }
+
     const hand = room.hands.get(currentPlayerId) || []
     if (hand.length > 0) {
-      const randomCard = hand[crypto.randomInt(0, hand.length)]
+      const lockedId = room.lastReceivedCard.get(currentPlayerId)
+      const candidates =
+        lockedId && hand.length > 1 ? hand.filter((c) => c.id !== lockedId) : hand
+      const randomCard = candidates[crypto.randomInt(0, candidates.length)]
       passSingleCard(room, currentPlayerId, randomCard.id)
     }
   }
@@ -514,7 +624,7 @@ export function createGameEngine(options = {}) {
         status: 200,
         data: {
           success: true,
-          server_now: Date.now(),
+          server_now: getNow(),
           room: {
             id: room.id,
             room_code: room.room_code,
@@ -534,81 +644,10 @@ export function createGameEngine(options = {}) {
           })),
           current_player_id: session.playerId,
           hand: room.hands.get(session.playerId) ?? [],
+          locked_card_id: room.lastReceivedCard.get(session.playerId) ?? null,
           is_eliminated: false,
         },
       }
-    }
-
-    function dealRound(room, roundNumber, bomRevealDelayMs = 0) {
-      const availableCards = getCardsForCategory(room.category)
-      if (availableCards.length < room.players.length) {
-        return false
-      }
-
-      const cardsPerPlayer =
-        room.cards_per_player === 'auto'
-          ? room.players.length
-          : room.cards_per_player === 'minus_one'
-            ? Math.max(2, room.players.length - 1)
-            : Number(room.cards_per_player) || room.players.length
-
-      const selectedCards = shuffle(availableCards).slice(0, room.players.length)
-      const deck = []
-      for (const card of selectedCards) {
-        for (let i = 0; i < cardsPerPlayer; i++) {
-          deck.push({
-            id: crypto.randomUUID(),
-            name: card.name,
-            visual: card.visual,
-          })
-        }
-      }
-
-      let shuffledDeck = shuffle(deck)
-      for (let attempt = 0; attempt < 25; attempt++) {
-        shuffledDeck = shuffle(deck)
-        let hasInstantBom = false
-        for (let i = 0; i < room.players.length; i++) {
-          const slice = shuffledDeck.slice(i * cardsPerPlayer, (i + 1) * cardsPerPlayer)
-          if (slice.length > 0 && slice.every((c) => c.name === slice[0].name)) {
-            hasInstantBom = true
-            break
-          }
-        }
-        if (!hasInstantBom) break
-      }
-
-      const shuffledPlayers = shuffle(room.players)
-
-      room.hands.clear()
-      room.pendingPasses.clear()
-      shuffledPlayers.forEach((player, index) => {
-        room.hands.set(
-          player.id,
-          shuffledDeck.slice(index * cardsPerPlayer, (index + 1) * cardsPerPlayer)
-        )
-      })
-
-      const now = Date.now()
-      const bomRevealUntil = bomRevealDelayMs > 0 ? now + bomRevealDelayMs : 0
-      const countdownUntil = (bomRevealUntil || now) + 3000
-
-      room.status = 'playing'
-      room.current_round = roundNumber
-      room.game_state = {
-        phase: 'round_start',
-        current_round: roundNumber,
-        cards_per_player: cardsPerPlayer,
-        player_order: shuffledPlayers.map((p) => p.id),
-        active_turn_index: 0,
-        current_turn_player_id: shuffledPlayers[0]?.id ?? null,
-        current_turn: 0,
-        category: room.category,
-        bom_reveal_until: bomRevealUntil,
-        countdown_until: countdownUntil,
-        turn_deadline: countdownUntil + room.turn_duration * 1000,
-      }
-      return true
     }
 
     if (action === 'start_game') {
@@ -676,28 +715,7 @@ export function createGameEngine(options = {}) {
         return { status: 404, data: { error: 'Oyuncu odada bulunamadı.' } }
       }
 
-      for (const [tok, sess] of sessions.entries()) {
-        if (sess.playerId === targetPlayerId && sess.roomId === room.id) {
-          sessions.delete(tok)
-          kickedTokens.add(tok)
-        }
-      }
-
-      room.hands.delete(targetPlayerId)
-      room.pendingPasses.delete(targetPlayerId)
-      room.players = room.players.filter((p) => p.id !== targetPlayerId)
-
-      if (room.status === 'playing' && room.game_state) {
-        if (room.players.length < 2) {
-          room.status = 'waiting'
-          room.current_round = 1
-          room.game_state = null
-          room.hands.clear()
-        } else {
-          syncTurnOrder(room)
-          room.game_state.turn_deadline = Date.now() + room.turn_duration * 1000
-        }
-      }
+      removePlayerFromRoom(room, targetPlayerId, 'Yönetici tarafından odadan çıkarıldın.')
 
       return {
         status: 200,
@@ -743,7 +761,7 @@ export function createGameEngine(options = {}) {
       }
       resolveTurnIfExpired(room)
 
-      if (room.game_state && Date.now() < room.game_state.countdown_until) {
+      if (room.game_state && getNow() < room.game_state.countdown_until) {
         return { status: 400, data: { error: 'Oyun başlamak üzere, geri sayımı bekle!' } }
       }
 
@@ -755,6 +773,19 @@ export function createGameEngine(options = {}) {
       const order = syncTurnOrder(room)
       if (order.length === 0 || room.game_state.current_turn_player_id !== session.playerId) {
         return { status: 400, data: { error: 'Şu anda kart atma sırası sende değil!' } }
+      }
+
+      const lockedCardId = room.lastReceivedCard.get(session.playerId)
+      if (lockedCardId && cardId === lockedCardId && hand.length > 1) {
+        return {
+          status: 400,
+          data: { error: 'Az önce sana gelen kartı hemen atamazsın! Elinden başka bir kart seç.' },
+        }
+      }
+
+      const player = room.players.find((p) => p.id === session.playerId)
+      if (player) {
+        player.afk_strikes = 0
       }
 
       passSingleCard(room, session.playerId, cardId)
@@ -777,7 +808,7 @@ export function createGameEngine(options = {}) {
       }
       resolveTurnIfExpired(room)
 
-      if (room.game_state && Date.now() < room.game_state.countdown_until) {
+      if (room.game_state && getNow() < room.game_state.countdown_until) {
         return { status: 400, data: { error: 'Oyun başlamak üzere, geri sayımı bekle!' } }
       }
 

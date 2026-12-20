@@ -55,6 +55,7 @@ function App() {
   const [playerToken, setPlayerToken] = useState(null)
   const [players, setPlayers] = useState([])
   const [hand, setHand] = useState([])
+  const [lockedCardId, setLockedCardId] = useState(null)
   const [serverOffsetMs, setServerOffsetMs] = useState(0)
   const [nowMs, setNowMs] = useState(() => Date.now())
   const [isTabInactive, setIsTabInactive] = useState(() =>
@@ -77,6 +78,7 @@ function App() {
     setCurrentPlayerId(null)
     setPlayers([])
     setHand([])
+    setLockedCardId(null)
     setSelectedCardId(null)
     setPassMessage('')
     setErrorMessage('')
@@ -127,6 +129,7 @@ function App() {
     setPlayers(result.players || [])
     setCurrentPlayerId(result.current_player_id)
     setHand(newHand)
+    setLockedCardId(result.locked_card_id ?? null)
   }, [clearLocalRoom])
 
   useEffect(() => {
@@ -1060,6 +1063,11 @@ function App() {
                     </div>
 
                     <h2>🃏 Kartların</h2>
+                    {activeRoom.game_state?.round_notice && (
+                      <div className="round-winner-banner">
+                        🔄 {activeRoom.game_state.round_notice}
+                      </div>
+                    )}
                     <p className="game-note">
                       {isMyTurn
                         ? 'Bir kart seçip sıradaki oyuncuya gönder. Elindeki tüm kartlar aynı olduğunda BOM! butonuna bas!'
@@ -1072,18 +1080,23 @@ function App() {
                       <div className="cards-grid">
                         {validHand.map((card) => {
                           const isSelected = selectedCardId === card.id
+                          const isLocked = Boolean(
+                            lockedCardId && card.id === lockedCardId && validHand.length > 1
+                          )
 
                           return (
                             <button
                               type="button"
                               key={card.id}
-                              className={`card-tile${isSelected ? ' selected' : ''}`}
-                              disabled={!isMyTurn || passLoading || bomLoading}
+                              className={`card-tile${isSelected ? ' selected' : ''}${isLocked ? ' locked' : ''}`}
+                              disabled={!isMyTurn || isLocked || passLoading || bomLoading}
                               onClick={() => setSelectedCardId(card.id)}
+                              title={isLocked ? 'Az önce gelen kart bu tur atılamaz' : undefined}
                             >
                               <div className="card-tile-visual">{card.visual}</div>
                               <span className="card-tile-name">{card.name}</span>
                               {isSelected && <div className="card-tile-tag">✓ SEÇİLDİ</div>}
+                              {isLocked && <div className="card-tile-locked">🔒 Yeni geldi</div>}
                             </button>
                           )
                         })}
