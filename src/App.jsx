@@ -1017,6 +1017,11 @@ function App() {
                       <p className="bom-winner-sub">
                         {winner.card_visual} {winner.card_name} setini tamamladı • <b>+10 Puan</b>
                       </p>
+                      {activeRoom.game_state?.round_notice && (
+                        <div className="round-winner-banner">
+                          {activeRoom.game_state.round_notice}
+                        </div>
+                      )}
                       <p className="game-note">
                         Birazdan {activeRoom.current_round}. tur başlıyor...
                       </p>

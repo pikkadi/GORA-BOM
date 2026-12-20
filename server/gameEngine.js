@@ -891,9 +891,21 @@ export function createGameEngine(options = {}) {
       if (room.current_round < room.total_rounds) {
         dealRound(room, room.current_round + 1, 4000)
       } else {
-        room.status = 'finished'
-        room.hands.clear()
-        room.pendingPasses.clear()
+        const maxScore = Math.max(...room.players.map((p) => p.score || 0))
+        const topPlayers = room.players.filter((p) => (p.score || 0) === maxScore)
+        if (topPlayers.length > 1) {
+          room.total_rounds += 1
+          dealRound(
+            room,
+            room.current_round + 1,
+            4000,
+            '⚖️ Puanlar berabere! Kazanan belli olana kadar ek tur eklendi!'
+          )
+        } else {
+          room.status = 'finished'
+          room.hands.clear()
+          room.pendingPasses.clear()
+        }
       }
 
       return {
